@@ -1,4 +1,4 @@
-SEARCH_SCRIPT = $(PWD)/./search_paper.sh
+SEARCH_SCRIPT = $(CURDIR)/search_paper.sh
 
 .PHONY: install-cron show-cron uninstall-cron
 
