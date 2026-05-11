@@ -2,3 +2,4 @@
 uv.lock
 .env
 seen_papers.txt
+bot.log
