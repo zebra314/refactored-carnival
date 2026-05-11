@@ -3,7 +3,9 @@ import sys
 import random
 from pathlib import Path
 import requests
+from zoneinfo import ZoneInfo
 from datetime import datetime, timedelta
+import urllib
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -14,10 +16,37 @@ EMAIL = os.getenv("USER_EMAIL")
 BASE_DIR = Path(__file__).resolve().parent
 SEEN_FILE = BASE_DIR / "seen_papers.txt"
 
-POOLS = {
-    "category": ["Reinforcement Learning", "Differential Privacy", "Robotics", "Flow Matching", ],
-    "keyword": ["Large Language Model", "Transformer", "Reinforcement Learning"]
+CONF_TOPIC_MAP = {
+    "NeurIPS": [
+        "Reinforcement Learning", "Differential Privacy", "Flow Matching",
+        "Diffusion Models", "Safe RL", "Federated Learning", ""
+    ],
+    "ICML": [
+        "Reinforcement Learning", "Differential Privacy", "Flow Matching",
+        "Offline RL", "Optimization", ""
+    ],
+    "ICLR": [
+        "Reinforcement Learning", "Flow Matching", "Diffusion Models",
+        "Representation Learning", ""
+    ],
+    "ICRA": [
+        "Robotics", "Sim2Real", "Imitation Learning", "Embodied AI",
+        "Vision-Language Models", ""
+    ],
+    "IROS": [
+        "Robotics", "Sim2Real", "Reinforcement Learning",
+        "Legged Locomotion", "Motion Planning", ""
+    ],
+    "RSS": [
+        "Robotics", "Sim2Real", "Imitation Learning", "Dexterous Manipulation", ""
+    ],
+    "CoRL": [
+        "Reinforcement Learning", "Imitation Learning", "Sim2Real",
+        "Robot Learning", "Embodied AI", "Offline RL", ""
+    ]
 }
+
+ALL_UNIQUE_TOPICS = list(set(topic for topics in CONF_TOPIC_MAP.values() for topic in topics))
 
 def load_seen():
     if not SEEN_FILE.exists():
@@ -44,45 +73,68 @@ def reconstruct_abstract(inverted_index):
     return full_text[:300] + "..." if len(full_text) > 300 else full_text
 
 def build_query_url(strategy):
-    pool_type = random.choice(list(POOLS.keys()))
-    search_term = random.choice(POOLS[pool_type])
-
     base_url = "https://api.openalex.org/works"
-
-    # 移除原本的 has_doi:true，改為最基礎的開放獲取即可
     filters = ["locations.is_oa:true"]
-
     today = datetime.now()
 
     if strategy == "morning":
-        # 早上策略：最新發表。
-        # 為了避免抓到剛發布的垃圾期刊，強制限定來源為 arXiv (S4306400194)
+        topic = random.choice(ALL_UNIQUE_TOPICS)
+
+        start_date = (today - timedelta(days=30)).strftime("%Y-%m-%d")
         filters.append("locations.source.id:S4306400194")
+        filters.append(f"from_publication_date:{start_date}")
         sort_param = "publication_date:desc"
+        display_mode = f"arXiv New -> {topic}"
+
+        search_query = topic
 
     elif strategy == "noon":
-        # 中午策略：近三年高引。
-        # 經典大作。加入「引用數 > 20」底線，讓學術界幫你過濾品質
-        start_date = (today - timedelta(days=1095)).strftime("%Y-%m-%d")
+        conf = random.choice(list(CONF_TOPIC_MAP.keys()))
+        topic = random.choice(CONF_TOPIC_MAP[conf])
+
+        start_date = (today - timedelta(days=1460)).strftime("%Y-%m-%d")
         end_date = (today - timedelta(days=730)).strftime("%Y-%m-%d")
+
         filters.append(f"from_publication_date:{start_date}")
         filters.append(f"to_publication_date:{end_date}")
-        filters.append("cited_by_count:>20")
+        filters.append("cited_by_count:>50")
+
         sort_param = "cited_by_count:desc"
+
+        # Handle empty topic (broad search)
+        if not topic:
+            search_query = f'"{conf}"'
+            display_mode = f"{conf} Classic -> All Topics"
+        else:
+            search_query = f'"{topic}" "{conf}"'
+            display_mode = f"{conf} Classic -> {topic}"
 
     elif strategy == "evening":
-        # 晚上策略：近半年熱門。
-        # 短期內能累積引用代表是熱門趨勢。加入「引用數 > 5」底線
-        start_date = (today - timedelta(days=180)).strftime("%Y-%m-%d")
+        conf = random.choice(list(CONF_TOPIC_MAP.keys()))
+        topic = random.choice(CONF_TOPIC_MAP[conf])
+
+        start_date = (today - timedelta(days=365)).strftime("%Y-%m-%d")
+
         filters.append(f"from_publication_date:{start_date}")
-        filters.append("cited_by_count:>5")
+        filters.append("cited_by_count:>10")
+
         sort_param = "cited_by_count:desc"
 
+        # Handle empty topic (broad search)
+        if not topic:
+            search_query = f'"{conf}"'
+            display_mode = f"{conf} Trending -> All Topics"
+        else:
+            search_query = f'"{topic}" "{conf}"'
+            display_mode = f"{conf} Trending -> {topic}"
+
     filter_str = ",".join(filters)
+    encoded_search = urllib.parse.quote(search_query)
 
-    url = f"{base_url}?mailto={EMAIL}&filter={filter_str}&search={search_term}&sort={sort_param}&per-page=50"
+    url = f"{base_url}?mailto={EMAIL}&filter={filter_str}&search={encoded_search}&sort={sort_param}&per-page=50"
+    topic = topic if topic else "All Topics"
 
-    return url, pool_type, search_term
+    return url, topic, display_mode
 
 def fetch_and_send(strategy):
     try:
@@ -122,7 +174,32 @@ def fetch_and_send(strategy):
         print(f"[{datetime.now()}] Error ({strategy}): {e}")
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2 or sys.argv[1] not in ["morning", "noon", "evening"]:
-        sys.exit(1)
+    strategy = None
 
-    fetch_and_send(sys.argv[1])
+    # 1. Check for manual override via command line argument
+    if len(sys.argv) == 2:
+        arg = sys.argv[1]
+        if arg in ["morning", "noon", "evening"]:
+            strategy = arg
+        else:
+            print(f"Invalid argument '{arg}'. Use: morning, noon, or evening.")
+            sys.exit(1)
+
+    # 2. Automatic time-based execution (Taiwan Timezone)
+    else:
+        tz_taiwan = ZoneInfo("Asia/Taipei")
+        current_hour = datetime.now(tz_taiwan).hour
+
+        if current_hour == 7:
+            strategy = "morning"
+        elif current_hour == 12:
+            strategy = "noon"
+        elif current_hour == 18:
+            strategy = "evening"
+        else:
+            # Exit gracefully if the cron job runs at an unexpected hour
+            print(f"Current hour in Taiwan is {current_hour}. No execution scheduled.")
+            sys.exit(0)
+
+    # 3. Execute the matched strategy
+    fetch_and_send(strategy)
